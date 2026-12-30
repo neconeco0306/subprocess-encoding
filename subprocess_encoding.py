@@ -13,10 +13,10 @@ SKIP = {'node_modules', '.git', 'dist', 'build', 'vendor', 'third_party', '__pyc
 TEST = re.compile(r'(^|[/_.-])(tests?|conftest|fixtures?)([/_.-]|$)', re.I)
 # Measured on Windows: facts/programs.py
 KIND = {p: k for k, ps in {
-    'utf-8': 'git gh node cargo rustc go gofmt jq docker kubectl helm aws netsh rg fd terraform uv ruff ffprobe ffmpeg pandoc',
+    'utf-8': 'git gh node cargo rustc go gofmt jq docker kubectl helm rg fd terraform uv ruff ffprobe ffmpeg pandoc',
     'console': 'cmd powershell pwsh tasklist taskkill reg where whoami systeminfo fsutil',
     'oem': 'icacls robocopy',
-    'ansi': 'openssl az java attrib tree fc',
+    'ansi': 'aws az java openssl attrib fc',
     'utf-16': 'wsl',
 }.items() for p in ps.split()}
 RUNS_OTHERS = {'go': {'run', 'test', 'generate', 'tool'}, 'cargo': {'run', 'test', 'bench'}, 'docker': {'run', 'exec', 'compose', 'logs'}, 'kubectl': {'exec', 'logs', 'run'}, 'aws': {'ssm'}, 'uv': {'run', 'tool'}, 'terraform': {'console'}}
@@ -26,7 +26,7 @@ FUNCS = {'run', 'Popen', 'check_output', 'call', 'check_call', 'getoutput', 'get
 SAY = {
     'utf-8': 'Writes UTF-8. Wrong on Windows with Python 3.14 and older. Use encoding="utf-8".',
     'console': 'On Windows it writes in the code page of the console. Python 3.15 reads UTF-8 and can lose the whole output, older versions read the ANSI code page. See "Console programs" in the README.',
-    'oem': 'On Windows it always writes in the OEM code page. Use encoding="oem" (Windows only).',
+    'oem': 'On Windows it writes in the OEM code page, whatever the console uses. Use encoding="oem" (Windows only).',
     'ansi': 'On Windows it writes in the ANSI code page. Python 3.15 reads UTF-8 and can lose the whole output. Use encoding="locale" (Python 3.10 and later).',
     'utf-16': 'The messages of wsl.exe itself are UTF-16. Use encoding="utf-16-le".',
     'python': 'With the same Python this works for the characters of the ANSI code page. For all characters use encoding="utf-8" AND set PYTHONUTF8=1 in env for the child. encoding alone breaks it on Windows with Python 3.14 and older.',

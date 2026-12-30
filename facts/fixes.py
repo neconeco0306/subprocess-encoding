@@ -23,7 +23,6 @@ for W in ('caf\u00e9', '\u65e5\u672c\u8a9e'):
         show(f'console  {n}, no encoding', False, W, c); show(f'console  {n}, encoding=console_encoding()', fits, W, c, encoding=console_encoding())
     show('oem      icacls, no encoding', False, W, ['icacls', f]); show('oem      icacls, encoding="oem"', latin, W, ['icacls', f], encoding='oem')
     show('ansi     attrib, no encoding', False, W, ['attrib', f]); show('ansi     attrib, encoding="locale"', latin, W, ['attrib', f], encoding='locale')
-    if W.isascii() or 'caf' in W: show('ansi     tree, encoding="locale"', True, W, ['tree', d, '/f'], encoding='locale')
     show('python   no encoding', False, W, [sys.executable, '-c', P]); show('python   encoding="utf-8" alone', False, W, [sys.executable, '-c', P], encoding='utf-8')
     show('python   encoding="utf-8" and PYTHONUTF8=1', True, W, [sys.executable, '-c', P], encoding='utf-8', env=dict(os.environ, PYTHONUTF8='1'))
 show('utf-16   wsl --help, no encoding', False, 'indows', ['wsl', '--help']); show('utf-16   wsl --help, encoding="utf-16-le"', True, 'indows', ['wsl', '--help'], encoding='utf-16-le')

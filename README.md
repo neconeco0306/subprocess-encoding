@@ -8,17 +8,17 @@ Finds Python `subprocess` calls that read text without saying which encoding, an
 subprocess.run(["git", "log"], capture_output=True, text=True)
 ```
 
-This works on Linux and macOS. On Windows it gives wrong characters with Python 3.14 and older. Python 3.15 made UTF-8 the default. That repairs git, but now programs such as `cmd` and `attrib` break, and `stdout` can be `None`: the whole output is lost.
+This works on Linux and macOS. On Windows it gives wrong characters with Python 3.14 and older. Python 3.15 made UTF-8 the default. That repairs git, but `cmd` and `powershell` are still wrong, and programs such as `attrib` and `aws`, which were right for `café`, now break. `stdout` can even be `None`: the whole output is lost.
 
 So `encoding="utf-8"` everywhere is not the fix. I measured what each program writes on GitHub's Windows machines:
 
 | Writes on Windows | Programs | Use |
 |---|---|---|
-| UTF-8 | git, gh, node, cargo, rustc, go, gofmt, docker, kubectl, helm, terraform, aws, uv, ruff, rg, fd, jq, ffmpeg, ffprobe, pandoc, netsh | `encoding="utf-8"` |
-| Code page of the console | cmd (dir, ...), powershell, pwsh, tasklist, taskkill, reg, where, whoami, systeminfo, fsutil | `encoding=console_encoding()`, see below |
-| OEM code page, always | icacls, robocopy, findstr | `encoding="oem"` |
-| ANSI code page, always | attrib, tree, fc, java, openssl, az | `encoding="locale"` (Python 3.10 and later) |
-| UTF-16 | wsl (its own messages, such as `wsl --list`) | `encoding="utf-16-le"` |
+| UTF-8 | git, gh, node, cargo, rustc, go, gofmt, docker, kubectl, helm, terraform, uv, ruff, rg, fd, jq, ffmpeg, ffprobe, pandoc | `encoding="utf-8"` |
+| Code page of the console | cmd (`dir`; not `type`, which prints the file as it is), powershell, pwsh, tasklist, taskkill, reg, where, whoami, systeminfo, fsutil | `encoding=console_encoding()`, see below |
+| OEM code page, whatever the console uses | icacls, robocopy | `encoding="oem"` (exists only on Windows) |
+| ANSI code page, whatever the console uses | aws, az, java, openssl, attrib, fc | `encoding="locale"` (Python 3.10 and later) |
+| UTF-16 | wsl (its own messages, such as `wsl --list`, unless `WSL_UTF8=1` is set) | `encoding="utf-16-le"` |
 | Its own locale encoding | another Python | Nothing, or `encoding="utf-8"` together with `PYTHONUTF8=1` in `env` |
 
 Reading `café` with `text=True` and no encoding, and with the encoding from the table, on console code page 437:
@@ -33,7 +33,11 @@ Reading `café` with `text=True` and no encoding, and with the encoding from the
 
 For the Python child, `encoding="utf-8"` alone is wrong on 3.12. I ran the same test with code pages 932 and 65001 and with `日本語`. The encoding from the table was right in every case where the code page has the characters. A program cannot write a character that its code page does not have.
 
-The scripts are in [facts/](facts), and GitHub Actions runs them. The programs were tested with one message each, mostly an error or a file name, in an English Windows with ANSI code page 1252. A program may write other messages in another way.
+The scripts are in [facts/](facts), and GitHub Actions runs them. What to know about the numbers:
+
+- The encodings were tested as a fix for node, cmd, powershell, where, icacls, attrib, wsl and Python. For the other programs I only looked at the bytes that they write.
+- Each program was tested with one message, mostly an error or a file name. It may write other messages in another way.
+- The machines were Windows Server 2022 and 2025 in English, with ANSI code page 1252. The two agreed on every program in the table. `netsh` differed, so it is not in the table. A [Python issue](https://bugs.python.org/issue27179) says that `attrib` and `fc` write OEM to a pipe, which is not what I saw. Measure when it matters: `subprocess.run(cmd, capture_output=True).stdout` shows the bytes.
 
 ### Console programs
 
@@ -46,6 +50,8 @@ def console_encoding():
     k = ctypes.windll.kernel32
     return f"cp{k.GetConsoleOutputCP() or k.GetOEMCP()}"
 ```
+
+Call it for each command, because `chcp` can change the answer. With `creationflags=CREATE_NO_WINDOW` or `CREATE_NEW_CONSOLE` the program gets its own console, which starts with the OEM code page: use `encoding="oem"` there.
 
 ## Use
 
@@ -80,15 +86,15 @@ Their rule `unspecified-encoding` (PLW1514, W1514) covers `open()` and similar c
 
 ## How well it works
 
-I ran it on 8,838 Python files of LiteLLM, Dify, Gradio, Open WebUI, Aider and other AI projects. It reported 31 calls and counted 34 more. In a review of an earlier version, an AI read 27 reported calls: none was wrong, 15 could break real text, and 12 had almost no effect, for example because the output was thrown away. Most of the calls are in build and maintenance scripts.
+I ran it on 8,838 Python files of LiteLLM, Dify, Gradio, Open WebUI, Aider and other AI projects. It reported 29 calls, all to git, gh or node, and counted 36 more. An AI that did not write the tool read all 29: none was wrong, 16 could break real text, and 13 had almost no effect, for example because the output was thrown away. Most of the calls are in build and maintenance scripts.
 
-It follows a command into a variable, and one step into a helper function in the same file, such as `def run_cmd(cmd)`. It does not follow a helper in another file, `**kwargs`, `functools.partial` or `os.popen`.
+It follows a command into a variable, and one step into a helper function in the same file, such as `def run_cmd(cmd)`, when all the calls that it sees in that file agree. It cannot see calls from other files. When the command can change, it says that it does not know. It does not follow a helper in another file, `**kwargs`, `functools.partial` or `os.popen`.
 
 ## 日本語
 
 Pythonの `subprocess` で、文字コードを書かずに出力を読んでいる所を探します。そして、相手のプログラムがWindowsで本当に出す文字コードを教えます。
 
-Windowsでは、日本語が化けたり、出力が丸ごと消えたりします。Python 3.15で初期値がUTF-8に変わり、gitやnodeは正しく読めるようになりましたが、`cmd` や `attrib` などは読めないままか、新しく読めなくなりました。どこでも `utf-8` と書けばよいわけではないので、実際のWindowsで測った表を上に載せました。
+Windowsでは、日本語が化けたり、出力が丸ごと消えたりします。Python 3.15で初期値がUTF-8に変わり、gitやnodeは正しく読めるようになりましたが、`cmd` などは読めないままで、`aws` などは新しく読めなくなる場合があります。どこでも `utf-8` と書けばよいわけではないので、実際のWindowsで測った表を上に載せました。
 
 `python3 subprocess_encoding.py 調べるフォルダ` で一覧が出ます。コードを読むだけで、実行も変更もしません。
 
