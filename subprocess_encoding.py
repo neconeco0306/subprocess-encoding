@@ -13,13 +13,13 @@ SKIP = {'node_modules', '.git', 'dist', 'build', 'vendor', 'third_party', '__pyc
 TEST = re.compile(r'(^|[/_.-])(tests?|conftest|fixtures?)([/_.-]|$)', re.I)
 # Measured on Windows: facts/programs.py
 KIND = {p: k for k, ps in {
-    'utf-8': 'git gh node cargo rustc go gofmt jq docker kubectl helm aws netsh',
+    'utf-8': 'git gh node cargo rustc go gofmt jq docker kubectl helm aws netsh rg fd terraform uv ruff ffprobe ffmpeg pandoc',
     'console': 'cmd powershell pwsh tasklist taskkill reg where whoami systeminfo fsutil',
     'oem': 'icacls robocopy findstr',
     'ansi': 'openssl az java attrib tree fc',
     'utf-16': 'wsl',
 }.items() for p in ps.split()}
-RUNS_OTHERS = {'go': {'run', 'test', 'generate', 'tool'}, 'cargo': {'run', 'test', 'bench'}, 'docker': {'run', 'exec', 'compose', 'logs'}, 'kubectl': {'exec', 'logs', 'run'}, 'aws': {'ssm'}}
+RUNS_OTHERS = {'go': {'run', 'test', 'generate', 'tool'}, 'cargo': {'run', 'test', 'bench'}, 'docker': {'run', 'exec', 'compose', 'logs'}, 'kubectl': {'exec', 'logs', 'run'}, 'aws': {'ssm'}, 'uv': {'run', 'tool'}, 'terraform': {'console'}}
 BUILTIN = set('dir echo type ver set vol assoc ftype path cd'.split())
 PYTHON = re.compile(r'^(python[\d.]*|pythonw|py|pip[\d.]*|pytest)$')
 FUNCS = {'run', 'Popen', 'check_output', 'call', 'check_call', 'getoutput', 'getstatusoutput'}
