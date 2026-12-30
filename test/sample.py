@@ -1,24 +1,24 @@
 import subprocess, sys, shutil
 import subprocess as sp
 from subprocess import run, PIPE, check_output as co
-subprocess.run(["git", "log"], capture_output=True, text=True)  # utf8-program
-sp.check_output(["C:\\x\\Git.EXE", "log"], universal_newlines=True)  # utf8-program
-run(("node", "x"), stdout=PIPE, text=True, encoding=None)  # utf8-program
-co([shutil.which("gh"), "pr"], text=True)  # utf8-program
-subprocess.run(["日本語", "あ"], input="あ", text=True); subprocess.run(["rg", "あ"], capture_output=True, text=True)  # unknown-program utf8-program
+subprocess.run(["git", "log"], capture_output=True, text=True)  # utf-8
+sp.check_output(["C:\\x\\Git.EXE", "log"], universal_newlines=True)  # utf-8
+run(("node", "x"), stdout=PIPE, text=True, encoding=None)  # utf-8
+co([shutil.which("gh"), "pr"], text=True)  # utf-8
+subprocess.run(["日本語", "あ"], input="あ", text=True); subprocess.run(["rg", "あ"], capture_output=True, text=True)  # unknown utf-8
 def f(cmd):
-    subprocess.run(cmd, capture_output=True, text=True)  # unknown-program
+    subprocess.run(cmd, capture_output=True, text=True)  # unknown
 def g():
     cmd = ["tasklist"] + ["/fo", "csv"]
-    subprocess.run(cmd, capture_output=True, text=True)  # windows-program
-    subprocess.Popen([sys.executable, "-c", "1"], stdout=subprocess.PIPE, text=True)  # python-child
-    subprocess.getoutput("git log")  # unknown-program
-    subprocess.run("git log | sort", shell=True, capture_output=True, text=True)  # unknown-program
+    subprocess.run(cmd, capture_output=True, text=True)  # console
+    subprocess.Popen([sys.executable, "-c", "1"], stdout=subprocess.PIPE, text=True)  # python
+    subprocess.getoutput("git log")  # unknown
+    subprocess.run("git log | sort", shell=True, capture_output=True, text=True)  # unknown
 subprocess.run(
     ["git", "status"],
     stdout=subprocess.PIPE,
     text=True,
-)  # line 17 utf8-program
+)  # line 17 utf-8
 subprocess.run(["git", "log"], capture_output=True, text=True, encoding="utf-8")
 subprocess.run(["git", "log"], capture_output=True)
 subprocess.run(["git", "log"], text=True)
@@ -29,5 +29,44 @@ class run2:
     def run(self, *a, **k): pass
 run2().run(["git"], capture_output=True, text=True)
 subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
-subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)  # utf8-program
+subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)  # utf-8
 subprocess.run(["node", "--version"], capture_output=True, text=True)
+K = dict(capture_output=True)
+def h(cmd=None):
+    if cmd is None: cmd = ["git", "log"]
+    return subprocess.run(cmd, capture_output=True, text=True)  # unknown
+for c in (["cmd", "/c", "dir"], ["tasklist"]): subprocess.run(c, capture_output=True, text=True)  # unknown
+c2, y = ["powershell", "x"], 1
+subprocess.run(c2, capture_output=True, text=True)  # unknown
+g1 = ["git", "log"]
+def i():
+    global g1
+    g1 = ["tasklist"]
+def j(): subprocess.run(g1, capture_output=True, text=True)  # unknown
+def l(*g2): subprocess.run(g2, capture_output=True, text=True)  # unknown
+g3 = ["git", "log"]; g3.insert(0, "powershell")
+subprocess.run(g3, capture_output=True, text=True)  # unknown
+subprocess.run(["git", "log"], executable="powershell", capture_output=True, text=True)  # unknown
+subprocess.run(["git" + "-foo", "x"], capture_output=True, text=True)  # unknown
+subprocess.run([f"node{y}", "x"], capture_output=True, text=True)  # unknown
+subprocess.run(["uv", "run", "pytest"], capture_output=True, text=True)  # unknown
+subprocess.run(["docker", "exec", "x", "ls"], capture_output=True, text=True)  # unknown
+subprocess.run(["cmd", "/c", "git", "log"], capture_output=True, text=True)  # unknown
+subprocess.run(["cmd", "/c", "dir"], capture_output=True, text=True)  # console
+subprocess.run(["powershell", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ls"], capture_output=True, text=True)  # unknown
+subprocess.run(["icacls", "x"], capture_output=True, text=True)  # oem
+subprocess.run(["attrib", "x"], capture_output=True, text=True)  # ansi
+subprocess.run(["wsl", "--list"], capture_output=True, text=True)  # utf-16
+subprocess.run(["wsl", "ls"], capture_output=True, text=True)  # unknown
+subprocess.run(["git", "log"], capture_output=True, errors=None)
+def sh(*cmd): return subprocess.run(cmd, capture_output=True, text=True)  # utf-8
+sh("git", "log"); sh("gh", "pr"); sh("git", "--version")
+def sh2(cmd): return subprocess.run(list(cmd), capture_output=True, text=True)  # unknown
+sh2(["git", "log"]); sh2(["tasklist"])
+class A:
+    def go(self, cmd, n): return subprocess.run(cmd, capture_output=True, text=True)  # utf-8
+    def use(self): self.go(["git", "log"], 1)
+GIT = ["git", "-C", "x"]
+subprocess.run([*GIT, "log"], capture_output=True, text=True); subprocess.run("git log -1".split(), capture_output=True, text=True)  # utf-8 utf-8
+c3 = ["git", "log"]; c3 += ["-1"]; c3.append("x")
+subprocess.run(c3, capture_output=True, text=1)  # utf-8

@@ -1,7 +1,7 @@
 """Which bytes does each program write for the é of an argument it does not understand? Run on Windows."""
 import json, os, shutil, subprocess, sys, tempfile
 W = 'café'; d = tempfile.mkdtemp(); f = os.path.join(d, W + '.txt'); open(f, 'w').close(); m = os.path.join(d, 'none-' + W)
-C = {'git': ['checkout', W], 'gh': [W], 'node': [m], 'deno': [W], 'cargo': [W], 'rustc': [m], 'go': [W], 'gofmt': [m], 'rg': ['x', m], 'jq': ['.', m], 'docker': [W], 'kubectl': [W],
+C = {'git': ['checkout', W], 'gh': [W], 'node': [m], 'deno': [W], 'cargo': [W], 'rustc': [m], 'go': [W], 'gofmt': [m], 'rg': ['x', m], 'fd': ['x', m], 'jq': ['.', m], 'docker': [W], 'kubectl': [W],
      'helm': [W], 'terraform': [W], 'uv': [W], 'ruff': [W], 'ffprobe': [m], 'ffmpeg': ['-i', m], 'pandoc': [m], 'openssl': [W], 'curl': ['-sS', 'file:///' + m], 'aws': [W], 'az': [W], 'java': [W],
      'cmd': ['/c', 'dir', '/b', d], 'powershell': ['-NoProfile', '-Command', f"(Get-ChildItem '{d}').Name"], 'pwsh': ['-NoProfile', '-Command', f"(Get-ChildItem '{d}').Name"],
      'tasklist': ['/' + W], 'taskkill': ['/IM', W], 'reg': ['query', 'HKCU\\' + W], 'reg add': ['add', 'HKCU\\Software\\' + W, '/f'], 'reg read': ['query', 'HKCU\\Software', '/f', W, '/k'], 'sc': [W], 'net': ['user', W], 'icacls': [f], 'attrib': [f], 'where': [d + ':*.txt'], 'whoami': ['/' + W], 'netsh': [W],

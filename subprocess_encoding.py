@@ -2,105 +2,169 @@
 """subprocess-encoding: find Python subprocess calls that read text without saying which encoding.
 
   python3 subprocess_encoding.py PATH ...        exit 1 if something is found, 2 on a usage error or an unread file
-  python3 subprocess_encoding.py --fix PATH      add encoding="utf-8" where the program is known to write UTF-8
   python3 subprocess_encoding.py --all PATH      also list calls to Python and to programs that it does not know
   python3 subprocess_encoding.py --json PATH     always lists all
   python3 subprocess_encoding.py --tests PATH    also read tests
-Reads the code only. Runs nothing. Ignore a call with a comment on its first line: subprocess-encoding-ok
+Folders such as build, dist, vendor, venv and node_modules are skipped. Reads the code only. Runs nothing. Ignore a call with a comment on its first line: subprocess-encoding-ok
 """
 import ast, json, os, re, sys, tokenize
 __version__ = '0.1.0'
 SKIP = {'node_modules', '.git', 'dist', 'build', 'vendor', 'third_party', '__pycache__', '.venv', 'venv', 'site-packages', '.tox', '.nox'}
 TEST = re.compile(r'(^|[/_.-])(tests?|conftest|fixtures?)([/_.-]|$)', re.I)
-UTF8 = set('git gh glab node npm npx pnpm yarn bun deno cargo rustc go gofmt rg fd jq docker podman kubectl helm terraform uv ruff black ffprobe ffmpeg pandoc claude codex gemini'.split())
-WINDOWS = set('cmd powershell pwsh tasklist taskkill wmic systeminfo netsh ipconfig reg sc schtasks icacls where net netstat query driverquery whoami ver chcp fsutil'.split())
+# Measured on Windows: facts/programs.py
+KIND = {p: k for k, ps in {
+    'utf-8': 'git gh node cargo rustc go gofmt jq docker kubectl helm aws netsh',
+    'console': 'cmd powershell pwsh tasklist taskkill reg where whoami systeminfo fsutil',
+    'oem': 'icacls robocopy findstr',
+    'ansi': 'openssl az java attrib tree fc',
+    'utf-16': 'wsl',
+}.items() for p in ps.split()}
+RUNS_OTHERS = {'go': {'run', 'test', 'generate', 'tool'}, 'cargo': {'run', 'test', 'bench'}, 'docker': {'run', 'exec', 'compose', 'logs'}, 'kubectl': {'exec', 'logs', 'run'}, 'aws': {'ssm'}}
+BUILTIN = set('dir echo type ver set vol assoc ftype path cd'.split())
 PYTHON = re.compile(r'^(python[\d.]*|pythonw|py|pip[\d.]*|pytest)$')
 FUNCS = {'run', 'Popen', 'check_output', 'call', 'check_call', 'getoutput', 'getstatusoutput'}
 SAY = {
-    'utf8-program': 'This program writes UTF-8. On Windows, Python 3.14 and older read it with the ANSI code page. Add encoding="utf-8".',
-    'windows-program': 'This program writes in the console code page. Python 3.15 reads it as UTF-8 and can lose the whole output. Add encoding="oem".',
-    'python-child': 'With the same Python this works for the characters of the ANSI code page. For all characters add encoding="utf-8" AND set PYTHONUTF8=1 in env for the child. encoding alone breaks it on Windows with Python 3.14 and older.',
-    'unknown-program': 'The encoding depends on the machine and the Python version. Add the encoding that this program writes.',
+    'utf-8': 'Writes UTF-8. Wrong on Windows with Python 3.14 and older. Use encoding="utf-8".',
+    'console': 'On Windows it writes in the code page of the console. Python 3.15 reads UTF-8 and can lose the whole output, older versions read the ANSI code page. See "Console programs" in the README.',
+    'oem': 'On Windows it always writes in the OEM code page. Use encoding="oem" (Windows only).',
+    'ansi': 'On Windows it writes in the ANSI code page. Python 3.15 reads UTF-8 and can lose the whole output. Use encoding="locale" (Python 3.10 and later).',
+    'utf-16': 'The messages of wsl.exe itself are UTF-16. Use encoding="utf-16-le".',
+    'python': 'With the same Python this works for the characters of the ANSI code page. For all characters use encoding="utf-8" AND set PYTHONUTF8=1 in env for the child. encoding alone breaks it on Windows with Python 3.14 and older.',
+    'unknown': 'The right encoding is the one that this program writes. Measure it, or see the table in the README.',
 }
 
-def program(node, names):
-    """The name of the program in the first argument, or ''"""
-    for _ in range(4):
-        if isinstance(node, ast.Name) and node.id in names: node = names[node.id]
-        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts: node = node.elts[0]
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add): node = node.left
-        elif isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute) and node.func.attr == 'which': node = node.args[0]
-        else: break
-    if isinstance(node, ast.Attribute) and node.attr == 'executable': return 'python'
-    if isinstance(node, ast.JoinedStr) and node.values: node = node.values[0]
-    if not (isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.strip()): return ''
-    word = node.value.split()[0].strip('"\'')
-    return re.sub(r'\.(exe|cmd|bat)$', '', re.split(r'[\\/]', word)[-1].lower())
+def const(n): return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+def words(node):
+    """The parts of a command: strings, None for a part that is not known, or None if nothing is known"""
+    if isinstance(node, (ast.List, ast.Tuple)): return [e if isinstance(e, ast.Starred) else const(e) if const(e) is not None else e for e in node.elts]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        l = words(node.left) if not isinstance(node.left, ast.Constant) else None
+        return None if l is None else l + (words(node.right) or [node.right])
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'split' and not node.args and const(node.func.value): return const(node.func.value).split()
+    if const(node): return const(node).split()
+    return None
 
-def ascii_only(node, p):
-    """program --version, git rev-parse HEAD: there is nothing to break"""
-    w = [e.value for e in getattr(node, 'elts', []) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-    if '--version' in w: return True
-    return p == 'git' and ('merge-base' in w or 'rev-list' in w and '--count' in w or 'rev-parse' in w and 'HEAD' in w and '--abbrev-ref' not in w)
+class Scope:
+    """Names with one plain assignment. Everything else (parameters, loops, a second value, cmd.insert) is not known."""
+    def __init__(self, node, outer):
+        self.node, self.outer, self.inner, self.nodes, self.vals, self.bad = node, outer, [], [], {}, set()
+        a = getattr(node, 'args', None); self.params = [x.arg for x in a.posonlyargs + a.args] if a else []
+        self.vararg = a.vararg.arg if a and a.vararg else None
+        if a: self.bad |= set(self.params) | {x.arg for x in a.kwonlyargs} | {x.arg for x in (a.vararg, a.kwarg) if x}
+        todo = list(ast.iter_child_nodes(node))
+        while todo:
+            n = todo.pop(0)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                self.inner.append(n); self.bad.add(getattr(n, 'name', '')); continue
+            self.nodes.append(n); todo += ast.iter_child_nodes(n)
+        count = {}; plain = {}
+        for n in self.nodes:
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load): count[n.id] = count.get(n.id, 0) + 1
+            elif isinstance(n, (ast.Global, ast.Nonlocal)): self.bad |= set(n.names)
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.attr in ('insert', 'pop', 'clear', 'remove', 'reverse', 'sort'): self.bad.add(n.func.value.id)
+            elif isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name): self.bad.add(n.value.id)
+            t = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else n.target if isinstance(n, ast.AnnAssign) and n.value else None
+            if isinstance(t, ast.Name): plain[t.id] = n.value
+            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and isinstance(n.op, ast.Add): count[n.target.id] = count.get(n.target.id, 0) - 1   # cmd += [...] keeps the program
+        self.vals = {k: v for k, v in plain.items() if count.get(k) == 1 and k not in self.bad}; self.bad |= set(count) - set(self.vals)
+    def get(self, name):
+        s = self
+        while s:
+            if name in s.vals and not any(name in x for x in GLOBALS): return s.vals[name]
+            if name in s.bad: return None
+            s = s.outer
+GLOBALS = []
+
+def kind(node, scope):
+    """(encoding class, program) of a command"""
+    for _ in range(4):
+        if isinstance(node, ast.Name): node = scope.get(node.id)
+        else: break
+    w = words(node) if node is not None else None
+    if not w: return 'unknown', ''
+    p = w[0]
+    for _ in range(4):
+        if isinstance(p, ast.Name): p = scope.get(p.id)
+        elif isinstance(p, ast.Starred):
+            v = scope.get(p.value.id) if isinstance(p.value, ast.Name) else None; v = words(v) if v is not None else None
+            if not v: return 'unknown', ''
+            w = v + w[1:]; p = w[0]
+        elif isinstance(p, ast.Call) and isinstance(p.func, (ast.Attribute, ast.Name)) and (getattr(p.func, 'attr', '') or getattr(p.func, 'id', '')) == 'which' and p.args: p = p.args[0]
+        elif isinstance(p, ast.BoolOp) and isinstance(p.op, ast.Or): p = p.values[-1]
+        else: break
+    if isinstance(p, ast.Attribute) and p.attr == 'executable': return 'python', 'python'
+    p = const(p) if isinstance(p, ast.AST) else p
+    if not p or not p.strip(): return 'unknown', ''
+    p = re.sub(r'\.(exe|cmd|bat|com)$', '', re.split(r'[\\/]', p.strip())[-1].lower()); rest = w[1:]; text = [x for x in rest if isinstance(x, str)]
+    if PYTHON.match(p): return 'python', p
+    k = KIND.get(p, 'unknown')
+    # nothing to break: --version, git rev-parse HEAD
+    if '--version' in text or p == 'openssl' and 'rand' in text: return 'ascii', p
+    if p == 'git' and ('merge-base' in text or 'rev-list' in text and '--count' in text or 'rev-parse' in text and 'HEAD' in text and '--abbrev-ref' not in text): return 'ascii', p
+    if p in RUNS_OTHERS and (RUNS_OTHERS[p] & set(text) or not text): k = 'unknown'
+    if p == 'git' and 'bash' in text: k = 'unknown'
+    if p == 'cmd':
+        x = [t for t in text if not t.startswith('/')]
+        if not (x and x[0].split()[0].lower() in BUILTIN and rest and isinstance(rest[0], str)) or any(t.lower() in ('/u', '/a') for t in text) or any(c in t for t in x for c in '|&'): k = 'unknown'
+    if p in ('powershell', 'pwsh') and (any('encoding' in t.lower() or 'chcp' in t.lower() for t in text) or any(not isinstance(x, str) and not isinstance(x, ast.JoinedStr) for x in rest)): k = 'unknown'
+    if p == 'wsl' and not (text and text[0] in ('-l', '--list', '--status', '--version', '-v', '--help')): k = 'unknown'
+    return k, p
 
 def scan(src):
-    """[(line, rule, program, call)]"""
+    """[(line, class, program)]"""
     if 'subprocess' not in src: return []
-    tree = ast.parse(src); mods = set(); funcs = {}; out = []; lines = src.split('\n')
+    tree = ast.parse(src); mods = set(); funcs = {}; out = []; lines = src.split('\n'); scopes = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Import): mods |= {a.asname or a.name for a in n.names if a.name == 'subprocess'}
         elif isinstance(n, ast.ImportFrom) and n.module == 'subprocess': funcs.update({a.asname or a.name: a.name for a in n.names})
+    if funcs.pop('*', None): funcs.update({f: f for f in FUNCS | {'PIPE'}})
+    GLOBALS[:] = [set(n.names) for n in ast.walk(tree) if isinstance(n, (ast.Global, ast.Nonlocal))]
     pipes = lambda v: isinstance(v, ast.Attribute) and v.attr == 'PIPE' or isinstance(v, ast.Name) and funcs.get(v.id) == 'PIPE'
-    true = lambda v: isinstance(v, ast.Constant) and v.value is True
-    def visit(scope, names):
-        """Variables are looked up in the function that uses them, then outside it. Set twice: unknown."""
-        body = []; todo = list(ast.iter_child_nodes(scope)); inner = []
-        while todo:
-            n = todo.pop(0)
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): inner.append(n); todo += getattr(n, 'decorator_list', []); continue
-            body.append(n); todo += ast.iter_child_nodes(n)
-        own = {}
-        for n in body:
-            t = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else n.target if isinstance(n, ast.AnnAssign) and n.value else None
-            if isinstance(t, ast.Name): own[t.id] = None if t.id in own else n.value
-        args = getattr(scope, 'args', None)
-        hidden = {a.arg for a in args.args + args.kwonlyargs + args.posonlyargs} if args else set()
-        names = {k: v for k, v in {**{k: v for k, v in names.items() if k not in hidden}, **own}.items() if v is not None}
-        for n in body:
-            if isinstance(n, ast.Call): check(n, names)
-        for f in inner: visit(f, names)
-    def check(n, names):
-        f = n.func
-        name = f.attr if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in mods else funcs.get(f.id) if isinstance(f, ast.Name) else None
-        if name not in FUNCS: return
-        k = {a.arg: a.value for a in n.keywords}
-        if 'encoding' in k and not (isinstance(k['encoding'], ast.Constant) and k['encoding'].value is None) or None in k: return   # **kwargs can hold it
-        if name not in ('getoutput', 'getstatusoutput'):
-            if not (true(k.get('text')) or true(k.get('universal_newlines')) or 'errors' in k): return
-            # without a pipe there is no text to decode
-            if not (name == 'check_output' or true(k.get('capture_output')) or 'input' in k or any(pipes(k.get(a)) for a in ('stdout', 'stderr', 'stdin'))): return
-        if 'subprocess-encoding-ok' in lines[n.lineno - 1]: return
-        first = n.args[0] if n.args else k.get('args'); p = program(first, names) if first is not None else ''
-        if ascii_only(names.get(first.id) if isinstance(first, ast.Name) else first, p): return
-        rule = 'utf8-program' if p in UTF8 else 'windows-program' if p in WINDOWS else 'python-child' if PYTHON.match(p) else 'unknown-program'
-        # a shell line can join several programs
-        if rule == 'utf8-program' and (name.startswith('get') or 'shell' in k and not (isinstance(k['shell'], ast.Constant) and not k['shell'].value)): rule = 'unknown-program'
-        out.append((n.lineno, rule, p, n))
-    visit(tree, {})
-    return sorted(out, key=lambda x: x[0])
-
-def fix(raw, found, enc):
-    """Add encoding="utf-8" after the text argument. Works on bytes: ast columns are UTF-8 byte offsets."""
-    b = raw.decode(enc).encode('utf-8'); start = [0]
-    for l in b.splitlines(True) if b'\x0c' not in b else [x + b'\n' for x in b.split(b'\n')]: start.append(start[-1] + len(l))
-    for line, rule, p, n in sorted(found, key=lambda x: (-x[3].lineno, -x[3].col_offset)):
-        if rule != 'utf8-program': continue
-        a = next((k for k in n.keywords if k.arg in ('text', 'universal_newlines', 'errors')), None)
-        old = next((k for k in n.keywords if k.arg == 'encoding'), None)
-        if old: v = old.value; at = start[v.lineno - 1] + v.col_offset; b = b[:at] + b'"utf-8"' + b[at + 4:]
-        else: at = start[a.value.end_lineno - 1] + a.value.end_col_offset; b = b[:at] + b', encoding="utf-8"' + b[at:]
-    ast.parse(b.decode('utf-8'))
-    return b.decode('utf-8').encode(enc)
+    true = lambda v: isinstance(v, ast.Constant) and v.value in (True, 1) and v.value is not None
+    def build(node, outer):
+        s = Scope(node, outer); scopes.append(s)
+        for f in s.inner: build(f, s if not isinstance(node, ast.ClassDef) else outer)
+    build(tree, None)
+    def callers(scope, first):
+        """def run_cmd(cmd): the program is in the calls of run_cmd in this file, if they all agree"""
+        f = scope.node; name = getattr(f, 'name', None); arg = None
+        if not name or isinstance(f, ast.ClassDef): return None
+        if isinstance(first, ast.Call) and getattr(first.func, 'id', '') in ('list', 'tuple') and len(first.args) == 1: first = first.args[0]
+        if not isinstance(first, ast.Name) or any(isinstance(n, ast.Name) and n.id == first.id and not isinstance(n.ctx, ast.Load) for n in scope.nodes): return None
+        star = first.id == scope.vararg
+        if not star and first.id not in scope.params: return None
+        i = len(scope.params) if star else scope.params.index(first.id); got = set()
+        for s in scopes:
+            for n in s.nodes:
+                if not isinstance(n, ast.Call): continue
+                method = isinstance(n.func, ast.Attribute) and n.func.attr == name and getattr(n.func.value, 'id', '') in ('self', 'cls')
+                if not (method or isinstance(n.func, ast.Name) and n.func.id == name): continue
+                j = i - bool(method and scope.params[:1] in (['self'], ['cls'])); kw = [k.value for k in n.keywords if k.arg == first.id]
+                a = ast.Tuple(elts=n.args[j:]) if star else kw[0] if kw else n.args[j] if j < len(n.args) else None
+                got.add(kind(a, s) if a is not None else ('unknown', ''))
+        real = {g for g in got if g[0] != 'ascii'}
+        return next(iter(got)) if got and not real else (next(iter(real))[0], '/'.join(sorted({g[1] for g in real}))) if len({g[0] for g in real}) == 1 else None
+    for s in scopes:
+        for n in s.nodes:
+            if not isinstance(n, ast.Call): continue
+            f = n.func
+            name = f.attr if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in mods else funcs.get(f.id) if isinstance(f, ast.Name) else None
+            if name not in FUNCS: continue
+            k = {a.arg: a.value for a in n.keywords}; none = lambda v: v is None or isinstance(v, ast.Constant) and v.value is None
+            if not none(k.get('encoding')) or None in k: continue              # **kwargs can hold it
+            shell = name.startswith('get')
+            if not shell:
+                if not (true(k.get('text')) or true(k.get('universal_newlines')) or not none(k.get('errors'))): continue
+                # without a pipe there is no text to decode
+                if not (name == 'check_output' or true(k.get('capture_output')) or 'input' in k or any(pipes(k.get(a)) for a in ('stdout', 'stderr', 'stdin'))): continue
+                shell = 'shell' in k and not (isinstance(k['shell'], ast.Constant) and not k['shell'].value)
+            if 'subprocess-encoding-ok' in lines[n.lineno - 1]: continue
+            first = n.args[0] if n.args else k.get('args'); c, p = 'unknown', ''
+            if not shell and 'executable' not in k and first is not None:      # a shell line can join several programs
+                c, p = kind(first, s)
+                if c == 'unknown' and not p: c, p = callers(s, first) or (c, p)
+            if c != 'ascii': out.append((n.lineno, c, p))
+    return sorted(out)
 
 def files(paths, tests):
     for p in paths:
@@ -114,25 +178,21 @@ def main(a):
     if not a or '-h' in a or '--help' in a: print(__doc__); return 0 if a else 2
     if '--version' in a: print(__version__); return 0
     flags = {x for x in a if x.startswith('--')}; paths = [x for x in a if not x.startswith('--')]
-    bad = sorted(flags - {'--json', '--tests', '--fix', '--all'}) + [p for p in paths if not os.path.exists(p)]
+    bad = sorted(flags - {'--json', '--tests', '--all'}) + [p for p in paths if not os.path.exists(p)]
     if bad or not paths: print('subprocess-encoding: cannot use ' + ', '.join(bad or ['an empty path list']), file=sys.stderr); return 2
-    n = fixed = 0; out = []; unread = []
+    n = 0; out = []; unread = []
     for f in files(paths, '--tests' in flags):
         n += 1
         try:
             with open(f, 'rb') as h: enc = tokenize.detect_encoding(h.readline)[0]; h.seek(0); raw = h.read()
             found = scan(raw.decode(enc).replace('\r\n', '\n').replace('\r', '\n'))
-            if '--fix' in flags and any(x[1] == 'utf8-program' for x in found):
-                new = fix(raw, found, enc)
-                with open(f, 'wb') as h: h.write(new)
-                k = len(found); found = [x for x in found if x[1] != 'utf8-program']; fixed += k - len(found)
         except (OSError, SyntaxError, ValueError, RecursionError): unread.append(f); continue
-        out += [dict(file=f, line=l, rule=r, program=p) for l, r, p, _ in found]
-    known = [h for h in out if '--all' in flags or h['rule'] in ('utf8-program', 'windows-program')]; rest = len(out) - len(known)
-    if '--json' in flags: print(json.dumps(dict(files=n, fixed=fixed, unread=unread, findings=out), ensure_ascii=False, indent=1))
+        out += [dict(file=f, line=l, writes=r, program=p) for l, r, p in found]
+    known = [h for h in out if '--all' in flags or h['writes'] not in ('unknown', 'python')]; rest = len(out) - len(known)
+    if '--json' in flags: print(json.dumps(dict(files=n, unread=unread, findings=out), ensure_ascii=False, indent=1))
     else:
-        for h in known: print(f"{h['file']}:{h['line']}: {h['rule']}" + (f" ({h['program']})" if h['program'] else ''))
-        for r in sorted({h['rule'] for h in known}): print(f'\n{r}: {SAY[r]}')
-        print(f"\n{len(known)} found in {n} files" + (f'. {rest} more call Python or a program that this tool does not know: use --all' if rest else '') + (f', {fixed} fixed' if '--fix' in flags else '') + (f'\n{len(unread)} NOT CHECKED:\n  ' + '\n  '.join(unread) if unread else ''))
+        for h in known: print(f"{h['file']}:{h['line']}: {h['program'] or '?'} ({h['writes']})")
+        for r in sorted({h['writes'] for h in known}): print(f'\n{r}: {SAY[r]}')
+        print(f"\n{len(known)} found in {n} files" + (f'. {rest} more call Python or a program that this tool does not know: use --all' if rest else '') + (f'\n{len(unread)} NOT CHECKED:\n  ' + '\n  '.join(unread) if unread else ''))
     return 1 if known else 2 if unread else 0
 if __name__ == '__main__': sys.exit(main(sys.argv[1:]))

@@ -3,11 +3,14 @@ on: { workflow_dispatch: {}, push: { paths: ['facts/programs.py', '.github/workf
 permissions: { contents: read }
 jobs:
   measure:
-    strategy: { fail-fast: false, matrix: { page: [437, 65001, 1252] } }
+    strategy: { fail-fast: false, matrix: { page: [437, 65001] } }
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+      - run: choco install -y --no-progress ripgrep ffmpeg deno terraform uv pandoc fd
+        continue-on-error: true
+      - run: pip install ruff
       - run: chcp ${{ matrix.page }} && python facts/programs.py
         shell: cmd
         env: { PYTHONUTF8: '1' }

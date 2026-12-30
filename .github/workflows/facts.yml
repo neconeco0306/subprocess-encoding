@@ -2,19 +2,15 @@ name: facts
 on: { workflow_dispatch: {}, push: { paths: ['facts/**', '.github/workflows/facts.yml'] } }
 permissions: { contents: read }
 jobs:
-  measure:
-    strategy: { fail-fast: false, matrix: { python: ['3.12', '3.15'] } }
+  fixes:
+    strategy: { fail-fast: false, matrix: { python: ['3.12', '3.15'], page: [437, 932, 65001] } }
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: { python-version: '${{ matrix.python }}' }
-      - run: python facts/measure.py
-        env: { PYTHONIOENCODING: '' }
-      - name: with a Japanese code page in the console
-        run: chcp 932 && python facts/measure.py
+      - run: chcp ${{ matrix.page }} && python facts/fixes.py
         shell: cmd
-      - name: fixes, with the default code page of US Windows
-        run: chcp 437 && python facts/fixes.py
+      - run: chcp ${{ matrix.page }} && python facts/measure.py
         shell: cmd
