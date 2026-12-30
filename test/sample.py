@@ -70,3 +70,27 @@ GIT = ["git", "-C", "x"]
 subprocess.run([*GIT, "log"], capture_output=True, text=True); subprocess.run("git log -1".split(), capture_output=True, text=True)  # utf-8 utf-8
 c3 = ["git", "log"]; c3 += ["-1"]; c3.append("x")
 subprocess.run(c3, capture_output=True, text=1)  # utf-8
+def sh3(cmd):
+    cmd.insert(0, "powershell")
+    return subprocess.run(cmd, capture_output=True, text=True)  # unknown
+sh3(["git", "log"])
+M1 = ["git", "log"]; M2 = ["git", "log"]; M3 = ["git", "log"]
+def ch():
+    M1[0] = "tasklist"; al = M2; al.insert(0, "x")
+def m(): subprocess.run(M1, capture_output=True, text=True); subprocess.run(M2, capture_output=True, text=True); subprocess.run(M3, capture_output=True, text=True)  # unknown unknown utf-8
+im = ["git"]
+from settings import im
+subprocess.run(im, capture_output=True, text=True)  # unknown
+class B:
+    def go2(self, cmd): return subprocess.run(cmd, capture_output=True, text=True)  # unknown
+    def use(self): self.go2(["git", "log"])
+B().go2(["tasklist"])
+def sh4(cmd): return subprocess.run(cmd, capture_output=True, text=True)  # unknown
+sh4(["git", "log"]); list(map(sh4, [["tasklist"]]))
+subprocess.run(["docker", y, "box", "ls"], capture_output=True, text=True); subprocess.run(["uv", "-q", y], capture_output=True, text=True)  # unknown unknown
+def ex(exe=None): return subprocess.run([exe or "git", "log"], capture_output=True, text=True)  # unknown
+subprocess.run(["git", "submodule", "foreach", "python x.py"], capture_output=True, text=True)  # unknown
+subprocess.run(["cmd", "/c", "type", "x"], capture_output=True, text=True)  # unknown
+subprocess.run(["java", "-Dstdout.encoding=UTF-8", "X"], capture_output=True, text=True)  # unknown
+subprocess.run(["powershell", "-Command", "git log"], capture_output=True, text=True)  # unknown
+subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-ChildItem '{y}').Name"], capture_output=True, text=True)  # console

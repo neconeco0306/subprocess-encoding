@@ -15,12 +15,12 @@ TEST = re.compile(r'(^|[/_.-])(tests?|conftest|fixtures?)([/_.-]|$)', re.I)
 KIND = {p: k for k, ps in {
     'utf-8': 'git gh node cargo rustc go gofmt jq docker kubectl helm aws netsh rg fd terraform uv ruff ffprobe ffmpeg pandoc',
     'console': 'cmd powershell pwsh tasklist taskkill reg where whoami systeminfo fsutil',
-    'oem': 'icacls robocopy findstr',
+    'oem': 'icacls robocopy',
     'ansi': 'openssl az java attrib tree fc',
     'utf-16': 'wsl',
 }.items() for p in ps.split()}
 RUNS_OTHERS = {'go': {'run', 'test', 'generate', 'tool'}, 'cargo': {'run', 'test', 'bench'}, 'docker': {'run', 'exec', 'compose', 'logs'}, 'kubectl': {'exec', 'logs', 'run'}, 'aws': {'ssm'}, 'uv': {'run', 'tool'}, 'terraform': {'console'}}
-BUILTIN = set('dir echo type ver set vol assoc ftype path cd'.split())
+BUILTIN = set('dir echo ver set vol assoc ftype path cd'.split())
 PYTHON = re.compile(r'^(python[\d.]*|pythonw|py|pip[\d.]*|pytest)$')
 FUNCS = {'run', 'Popen', 'check_output', 'call', 'check_call', 'getoutput', 'getstatusoutput'}
 SAY = {
@@ -47,7 +47,7 @@ def words(node):
 class Scope:
     """Names with one plain assignment. Everything else (parameters, loops, a second value, cmd.insert) is not known."""
     def __init__(self, node, outer):
-        self.node, self.outer, self.inner, self.nodes, self.vals, self.bad = node, outer, [], [], {}, set()
+        self.node, self.outer, self.inner, self.nodes, self.vals, self.bad = node, outer, [], [], {}, set(); self.changed = set()
         a = getattr(node, 'args', None); self.params = [x.arg for x in a.posonlyargs + a.args] if a else []
         self.vararg = a.vararg.arg if a and a.vararg else None
         if a: self.bad |= set(self.params) | {x.arg for x in a.kwonlyargs} | {x.arg for x in (a.vararg, a.kwarg) if x}
@@ -61,8 +61,9 @@ class Scope:
         for n in self.nodes:
             if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load): count[n.id] = count.get(n.id, 0) + 1
             elif isinstance(n, (ast.Global, ast.Nonlocal)): self.bad |= set(n.names)
-            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.attr in ('insert', 'pop', 'clear', 'remove', 'reverse', 'sort'): self.bad.add(n.func.value.id)
-            elif isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name): self.bad.add(n.value.id)
+            elif isinstance(n, (ast.Import, ast.ImportFrom)): self.bad |= {(x.asname or x.name).split('.')[0] for x in n.names}
+            elif isinstance(n, ast.ExceptHandler) or type(n).__name__ in ('MatchAs', 'MatchStar'): self.bad.add(n.name)
+            elif type(n).__name__ == 'MatchMapping': self.bad.add(n.rest)
             t = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else n.target if isinstance(n, ast.AnnAssign) and n.value else None
             if isinstance(t, ast.Name): plain[t.id] = n.value
             if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and isinstance(n.op, ast.Add): count[n.target.id] = count.get(n.target.id, 0) - 1   # cmd += [...] keeps the program
@@ -74,6 +75,20 @@ class Scope:
             if name in s.bad: return None
             s = s.outer
 GLOBALS = []
+
+def forget_changed(scopes):
+    """A list can get another first item, also from another function: cmd.insert(0, x), cmd[0] = x, also through c = cmd"""
+    def owner(s, name):
+        while s.outer and name not in s.vals and name not in s.bad: s = s.outer
+        return s, name
+    out = set(); same = []
+    for s in scopes:
+        for n in s.nodes:
+            if isinstance(n, ast.Attribute) and n.attr in ('insert', 'pop', 'clear', 'remove', 'reverse', 'sort') and isinstance(n.value, ast.Name): out.add(owner(s, n.value.id))
+            elif isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name): out.add(owner(s, n.value.id))
+            elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Name): same += [(owner(s, t.id), owner(s, n.value.id)) for t in n.targets if isinstance(t, ast.Name)]
+    for _ in range(3): out |= {b for a, b in same if a in out} | {a for a, b in same if b in out}
+    for s, name in out: s.vals.pop(name, None); s.bad.add(name); s.changed.add(name)
 
 def kind(node, scope):
     """(encoding class, program) of a command"""
@@ -90,7 +105,7 @@ def kind(node, scope):
             if not v: return 'unknown', ''
             w = v + w[1:]; p = w[0]
         elif isinstance(p, ast.Call) and isinstance(p.func, (ast.Attribute, ast.Name)) and (getattr(p.func, 'attr', '') or getattr(p.func, 'id', '')) == 'which' and p.args: p = p.args[0]
-        elif isinstance(p, ast.BoolOp) and isinstance(p.op, ast.Or): p = p.values[-1]
+        elif isinstance(p, ast.BoolOp) and isinstance(p.op, ast.Or) and all(isinstance(v, ast.Call) and (getattr(v.func, 'attr', '') or getattr(v.func, 'id', '')) == 'which' for v in p.values[:-1]): p = p.values[-1]
         else: break
     if isinstance(p, ast.Attribute) and p.attr == 'executable': return 'python', 'python'
     p = const(p) if isinstance(p, ast.AST) else p
@@ -101,36 +116,46 @@ def kind(node, scope):
     # nothing to break: --version, git rev-parse HEAD
     if '--version' in text or p == 'openssl' and 'rand' in text: return 'ascii', p
     if p == 'git' and ('merge-base' in text or 'rev-list' in text and '--count' in text or 'rev-parse' in text and 'HEAD' in text and '--abbrev-ref' not in text): return 'ascii', p
-    if p in RUNS_OTHERS and (RUNS_OTHERS[p] & set(text) or not text): k = 'unknown'
-    if p == 'git' and 'bash' in text: k = 'unknown'
+    if p in RUNS_OTHERS and (RUNS_OTHERS[p] & set(text) or len(text) < len(rest) or not text): k = 'unknown'
+    if p == 'git' and {'bash', 'submodule', 'bisect', 'difftool'} & set(text) or p == 'java' and any('encoding' in t for t in text): k = 'unknown'
     if p == 'cmd':
         x = [t for t in text if not t.startswith('/')]
         if not (x and x[0].split()[0].lower() in BUILTIN and rest and isinstance(rest[0], str)) or any(t.lower() in ('/u', '/a') for t in text) or any(c in t for t in x for c in '|&'): k = 'unknown'
-    if p in ('powershell', 'pwsh') and (any('encoding' in t.lower() or 'chcp' in t.lower() for t in text) or any(not isinstance(x, str) and not isinstance(x, ast.JoinedStr) for x in rest)): k = 'unknown'
+    if p in ('powershell', 'pwsh'):      # only a cmdlet such as Get-ChildItem: it can also run any program, or a script
+        x = ' '.join(''.join(const(v) or '' for v in t.values) if isinstance(t, ast.JoinedStr) else t if isinstance(t, str) else '-File' for t in rest)
+        if not re.search(r'(^|[\s({|;])[A-Za-z]+-[A-Z][A-Za-z]+', x) or re.search(r'encoding|chcp|-File\b|\.exe|\.ps1|&', x, re.I): k = 'unknown'
     if p == 'wsl' and not (text and text[0] in ('-l', '--list', '--status', '--version', '-v', '--help')): k = 'unknown'
     return k, p
 
 def scan(src):
     """[(line, class, program)]"""
     if 'subprocess' not in src: return []
-    tree = ast.parse(src); mods = set(); funcs = {}; out = []; lines = src.split('\n'); scopes = []
-    for n in ast.walk(tree):
+    tree = ast.parse(src); every = list(ast.walk(tree)); mods = set(); funcs = {}; out = []; lines = src.split('\n'); scopes = []
+    for n in every:
         if isinstance(n, ast.Import): mods |= {a.asname or a.name for a in n.names if a.name == 'subprocess'}
         elif isinstance(n, ast.ImportFrom) and n.module == 'subprocess': funcs.update({a.asname or a.name: a.name for a in n.names})
     if funcs.pop('*', None): funcs.update({f: f for f in FUNCS | {'PIPE'}})
-    GLOBALS[:] = [set(n.names) for n in ast.walk(tree) if isinstance(n, (ast.Global, ast.Nonlocal))]
+    if not mods and not funcs: return []
+    GLOBALS[:] = [set(n.names) for n in every if isinstance(n, (ast.Global, ast.Nonlocal))]
     pipes = lambda v: isinstance(v, ast.Attribute) and v.attr == 'PIPE' or isinstance(v, ast.Name) and funcs.get(v.id) == 'PIPE'
     true = lambda v: isinstance(v, ast.Constant) and v.value in (True, 1) and v.value is not None
     def build(node, outer):
         s = Scope(node, outer); scopes.append(s)
         for f in s.inner: build(f, s if not isinstance(node, ast.ClassDef) else outer)
-    build(tree, None)
+    build(tree, None); forget_changed(scopes)
+    defs = [n.name for n in every if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    called = {id(n.func) for n in every if isinstance(n, ast.Call)}; other_use = set()
+    for n in every:
+        if isinstance(n, ast.Name) and (id(n) not in called or not isinstance(n.ctx, ast.Load)): other_use.add(n.id)
+        elif isinstance(n, ast.Attribute) and (id(n) not in called or getattr(n.value, 'id', '') not in ('self', 'cls')): other_use.add(n.attr)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)): other_use |= {a.asname or a.name for a in n.names}
     def callers(scope, first):
         """def run_cmd(cmd): the program is in the calls of run_cmd in this file, if they all agree"""
         f = scope.node; name = getattr(f, 'name', None); arg = None
-        if not name or isinstance(f, ast.ClassDef): return None
+        if not name or isinstance(f, ast.ClassDef) or [d for d in f.decorator_list if getattr(d, 'id', '') not in ('staticmethod', 'classmethod')]: return None
+        if defs.count(name) != 1 or name in other_use: return None        # the call can come from somewhere else, or go to another function
         if isinstance(first, ast.Call) and getattr(first.func, 'id', '') in ('list', 'tuple') and len(first.args) == 1: first = first.args[0]
-        if not isinstance(first, ast.Name) or any(isinstance(n, ast.Name) and n.id == first.id and not isinstance(n.ctx, ast.Load) for n in scope.nodes): return None
+        if not isinstance(first, ast.Name) or first.id in scope.changed or any(first.id in x for x in GLOBALS) or any(isinstance(n, ast.Name) and n.id == first.id and not isinstance(n.ctx, ast.Load) for n in scope.nodes): return None
         star = first.id == scope.vararg
         if not star and first.id not in scope.params: return None
         i = len(scope.params) if star else scope.params.index(first.id); got = set()
@@ -163,6 +188,7 @@ def scan(src):
             if not shell and 'executable' not in k and first is not None:      # a shell line can join several programs
                 c, p = kind(first, s)
                 if c == 'unknown' and not p: c, p = callers(s, first) or (c, p)
+            if p == 'wsl' and 'WSL_UTF8' in src or p in ('az', 'aws') and 'PYTHONUTF8' in src or p == 'java' and 'JAVA_TOOL_OPTIONS' in src: c = 'unknown'
             if c != 'ascii': out.append((n.lineno, c, p))
     return sorted(out)
 
