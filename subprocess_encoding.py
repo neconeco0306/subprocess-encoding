@@ -3,7 +3,8 @@
 
   python3 subprocess_encoding.py PATH ...        exit 1 if something is found, 2 on a usage error or an unread file
   python3 subprocess_encoding.py --fix PATH      add encoding="utf-8" where the program is known to write UTF-8
-  python3 subprocess_encoding.py --json PATH
+  python3 subprocess_encoding.py --all PATH      also list calls to Python and to programs that it does not know
+  python3 subprocess_encoding.py --json PATH     always lists all
   python3 subprocess_encoding.py --tests PATH    also read tests
 Reads the code only. Runs nothing. Ignore a call with a comment on its first line: subprocess-encoding-ok
 """
@@ -18,7 +19,7 @@ FUNCS = {'run', 'Popen', 'check_output', 'call', 'check_call', 'getoutput', 'get
 SAY = {
     'utf8-program': 'This program writes UTF-8. On Windows, Python 3.14 and older read it with the ANSI code page. Add encoding="utf-8".',
     'windows-program': 'This program writes in the console code page. Python 3.15 reads it as UTF-8 and can lose the whole output. Add encoding="oem".',
-    'python-child': 'The Python child and this process can disagree about the encoding on Windows. Add encoding="utf-8" and set PYTHONUTF8=1 in env for the child.',
+    'python-child': 'With the same Python this works for the characters of the ANSI code page. For all characters add encoding="utf-8" AND set PYTHONUTF8=1 in env for the child. encoding alone breaks it on Windows with Python 3.14 and older.',
     'unknown-program': 'The encoding depends on the machine and the Python version. Add the encoding that this program writes.',
 }
 
@@ -35,6 +36,12 @@ def program(node, names):
     if not (isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.strip()): return ''
     word = node.value.split()[0].strip('"\'')
     return re.sub(r'\.(exe|cmd|bat)$', '', re.split(r'[\\/]', word)[-1].lower())
+
+def ascii_only(node, p):
+    """program --version, git rev-parse HEAD: there is nothing to break"""
+    w = [e.value for e in getattr(node, 'elts', []) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+    if '--version' in w: return True
+    return p == 'git' and ('merge-base' in w or 'rev-list' in w and '--count' in w or 'rev-parse' in w and 'HEAD' in w and '--abbrev-ref' not in w)
 
 def scan(src):
     """[(line, rule, program, call)]"""
@@ -74,6 +81,7 @@ def scan(src):
             if not (name == 'check_output' or true(k.get('capture_output')) or 'input' in k or any(pipes(k.get(a)) for a in ('stdout', 'stderr', 'stdin'))): return
         if 'subprocess-encoding-ok' in lines[n.lineno - 1]: return
         first = n.args[0] if n.args else k.get('args'); p = program(first, names) if first is not None else ''
+        if ascii_only(names.get(first.id) if isinstance(first, ast.Name) else first, p): return
         rule = 'utf8-program' if p in UTF8 else 'windows-program' if p in WINDOWS else 'python-child' if PYTHON.match(p) else 'unknown-program'
         # a shell line can join several programs
         if rule == 'utf8-program' and (name.startswith('get') or 'shell' in k and not (isinstance(k['shell'], ast.Constant) and not k['shell'].value)): rule = 'unknown-program'
@@ -106,7 +114,7 @@ def main(a):
     if not a or '-h' in a or '--help' in a: print(__doc__); return 0 if a else 2
     if '--version' in a: print(__version__); return 0
     flags = {x for x in a if x.startswith('--')}; paths = [x for x in a if not x.startswith('--')]
-    bad = sorted(flags - {'--json', '--tests', '--fix'}) + [p for p in paths if not os.path.exists(p)]
+    bad = sorted(flags - {'--json', '--tests', '--fix', '--all'}) + [p for p in paths if not os.path.exists(p)]
     if bad or not paths: print('subprocess-encoding: cannot use ' + ', '.join(bad or ['an empty path list']), file=sys.stderr); return 2
     n = fixed = 0; out = []; unread = []
     for f in files(paths, '--tests' in flags):
@@ -120,10 +128,11 @@ def main(a):
                 k = len(found); found = [x for x in found if x[1] != 'utf8-program']; fixed += k - len(found)
         except (OSError, SyntaxError, ValueError, RecursionError): unread.append(f); continue
         out += [dict(file=f, line=l, rule=r, program=p) for l, r, p, _ in found]
+    known = [h for h in out if '--all' in flags or h['rule'] in ('utf8-program', 'windows-program')]; rest = len(out) - len(known)
     if '--json' in flags: print(json.dumps(dict(files=n, fixed=fixed, unread=unread, findings=out), ensure_ascii=False, indent=1))
     else:
-        for h in out: print(f"{h['file']}:{h['line']}: {h['rule']}" + (f" ({h['program']})" if h['program'] else ''))
-        for r in sorted({h['rule'] for h in out}): print(f'\n{r}: {SAY[r]}')
-        print(f"\n{len(out)} found in {n} files" + (f', {fixed} fixed' if '--fix' in flags else '') + (f'\n{len(unread)} NOT CHECKED:\n  ' + '\n  '.join(unread) if unread else ''))
-    return 1 if out else 2 if unread else 0
+        for h in known: print(f"{h['file']}:{h['line']}: {h['rule']}" + (f" ({h['program']})" if h['program'] else ''))
+        for r in sorted({h['rule'] for h in known}): print(f'\n{r}: {SAY[r]}')
+        print(f"\n{len(known)} found in {n} files" + (f'. {rest} more call Python or a program that this tool does not know: use --all' if rest else '') + (f', {fixed} fixed' if '--fix' in flags else '') + (f'\n{len(unread)} NOT CHECKED:\n  ' + '\n  '.join(unread) if unread else ''))
+    return 1 if known else 2 if unread else 0
 if __name__ == '__main__': sys.exit(main(sys.argv[1:]))

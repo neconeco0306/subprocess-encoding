@@ -28,3 +28,6 @@ subprocess.run(["git", "log"], capture_output=True, text=True)  # subprocess-enc
 class run2:
     def run(self, *a, **k): pass
 run2().run(["git"], capture_output=True, text=True)
+subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
+subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)  # utf8-program
+subprocess.run(["node", "--version"], capture_output=True, text=True)

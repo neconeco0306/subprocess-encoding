@@ -18,4 +18,5 @@ for name, data in (('lf', src.encode()), ('crlf', src.replace('\n', '\r\n').enco
     check('--fix ' + name, not any(x['rule'] == 'utf8-program' for x in left) and new.count(add) - data.count(add) == n and len(left) == len(want) - n and new.count(b'\r\n') == data.count(b'\r\n') and new[:3] == data[:3], new.count(add) - data.count(add), n, len(left))
     before = new; run('--fix', '--tests', p); check('--fix twice ' + name, open(p, 'rb').read() == before)
 p = os.path.join(d, 'x.py'); open(p, 'w').write('import subprocess\ndef x(:\n'); check('syntax error: exit 2 and listed', run(p)[0] == 2 and 'NOT CHECKED' in run(p)[1])
+open(p, 'w').write('import subprocess\nsubprocess.run(x, capture_output=True, text=True)\n'); check('unknown program: exit 0, counted', run(p)[0] == 0 and '1 more' in run(p)[1] and run('--all', p)[0] == 1)
 check('usage error', run('nothing-here')[0] == 2); shutil.rmtree(d); sys.exit(bool(bad))
