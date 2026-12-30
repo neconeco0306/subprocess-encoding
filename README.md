@@ -86,7 +86,7 @@ Their rule `unspecified-encoding` (PLW1514, W1514) covers `open()` and similar c
 
 ## How well it works
 
-I ran it on 8,838 Python files of LiteLLM, Dify, Gradio, Open WebUI, Aider and other AI projects. It reported 29 calls, all to git, gh or node, and counted 36 more. An AI that did not write the tool read all 29: none was wrong, 16 could break real text, and 13 had almost no effect, for example because the output was thrown away. Most of the calls are in build and maintenance scripts.
+I ran it on 8,838 Python files of LiteLLM, Dify, Gradio, Open WebUI, Aider and other AI projects. It reported 29 calls, most of them to git, and counted 36 more. An AI that did not write the tool read all 29: none was wrong, 16 could break real text, and 13 had almost no effect, for example because the output was thrown away. Most of the calls are in build and maintenance scripts.
 
 It follows a command into a variable, and one step into a helper function in the same file, such as `def run_cmd(cmd)`, when all the calls that it sees in that file agree. It cannot see calls from other files. When the command can change, it says that it does not know. It does not follow a helper in another file, `**kwargs`, `functools.partial` or `os.popen`.
 
