@@ -15,3 +15,6 @@ jobs:
       - name: with a Japanese code page in the console
         run: chcp 932 && python facts/measure.py
         shell: cmd
+      - name: fixes, with the default code page of US Windows
+        run: chcp 437 && python facts/fixes.py
+        shell: cmd
